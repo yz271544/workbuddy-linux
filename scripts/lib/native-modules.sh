@@ -28,7 +28,15 @@ write_native_cleanup_report() {
     mkdir -p "$report_dir"
 
     docs_darwin_dir="$app_dir/node_modules/@tencent/docs-engine/lib/darwin-arm64"
-    docs_dylib_count="$(find "$app_dir/node_modules/@tencent/docs-engine" -name "*.dylib" -type f 2>/dev/null | wc -l | tr -d ' ')"
+    # Newer upstream bundles may omit the optional docs-engine package
+    # entirely. Keep the count at zero in that case instead of letting
+    # `set -o pipefail` turn find's missing-directory status into a fatal
+    # build error.
+    docs_dylib_count="$(
+        { find "$app_dir/node_modules/@tencent/docs-engine" -name "*.dylib" -type f 2>/dev/null || true; } \
+            | wc -l \
+            | tr -d ' '
+    )"
     sandbox_foreign_count="0"
     foreign_binary_count="0"
 

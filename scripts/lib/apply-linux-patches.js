@@ -737,7 +737,18 @@ if (source.includes(marker)) {
     // intentionally unavailable on the Linux port.
     // -----------------------------------------------------------------------
     const updateMenuMarker = 'function getUpdateMenuItem(texts, updateState) {';
-    const updateMenuIdx = source.indexOf(updateMenuMarker);
+    // WorkBuddy 5.3+ split menu construction out of main/index.js.
+    // Patch the owning module when present while retaining compatibility
+    // with older single-bundle releases.
+    const menuBuilderPath = path.join(tmpDir, 'main', 'menu-builder.js');
+    let updateMenuPath = indexPath;
+    let updateMenuSource = source;
+    let updateMenuIdx = updateMenuSource.indexOf(updateMenuMarker);
+    if (updateMenuIdx < 0 && fs.existsSync(menuBuilderPath)) {
+        updateMenuPath = menuBuilderPath;
+        updateMenuSource = fs.readFileSync(menuBuilderPath, 'utf8');
+        updateMenuIdx = updateMenuSource.indexOf(updateMenuMarker);
+    }
     if (updateMenuIdx >= 0) {
         const linuxUpdateShim =
             updateMenuMarker + '\n' +
@@ -749,9 +760,11 @@ if (source.includes(marker)) {
             '\t\t\tcommandId: "menu.checkForUpdates.disabled"\n' +
             '\t\t};\n' +
             '\t}';
-        source = source.slice(0, updateMenuIdx)
+        updateMenuSource = updateMenuSource.slice(0, updateMenuIdx)
             + linuxUpdateShim
-            + source.slice(updateMenuIdx + updateMenuMarker.length);
+            + updateMenuSource.slice(updateMenuIdx + updateMenuMarker.length);
+        if (updateMenuPath === indexPath) source = updateMenuSource;
+        else fs.writeFileSync(updateMenuPath, updateMenuSource);
         markRequired('updateMenuDisabled', true);
     } else {
         markRequired('updateMenuDisabled', false);
@@ -760,18 +773,24 @@ if (source.includes(marker)) {
     // Neutralize updateCheck / updateDownload / updateQuitAndInstall RPCs
     // on Linux so any residual UI button in the renderer becomes a no-op
     // instead of invoking the macOS/Windows updater code paths.
-    const updateRpcMarker = 'function registerUpdateHandlers(server, deps) {';
+    const legacyUpdateRpcMarker = 'function registerUpdateHandlers(server, deps) {';
+    const splitUpdateRpcMarker = 'function registerUpdateHandlers(registry, deps) {';
+    const updateRpcMarker = source.includes(legacyUpdateRpcMarker)
+        ? legacyUpdateRpcMarker
+        : splitUpdateRpcMarker;
     const updateRpcIdx = source.indexOf(updateRpcMarker);
     if (updateRpcIdx >= 0) {
-        const linuxRpcShim =
-            updateRpcMarker + '\n' +
+        const registerLinuxUpdateRpc = updateRpcMarker === legacyUpdateRpcMarker
+            ? (name, body) => `\t\thandleRpc$1(server, "${name}", ${body});\n`
+            : (name, body) => `\t\trequire_workbuddy_auth_product_coordinator.handleRpc(registry, "${name}", ${body});\n`;
+        const linuxRpcShim = updateRpcMarker + '\n' +
             '\tif (process.platform === "linux") {\n' +
-            '\t\thandleRpc$1(server, "updateCheck", async () => {});\n' +
-            '\t\thandleRpc$1(server, "updateDownload", async () => {});\n' +
-            '\t\thandleRpc$1(server, "updateArchMismatchDownload", async () => {});\n' +
-            '\t\thandleRpc$1(server, "updateArchMismatchInstall", async () => {});\n' +
-            '\t\thandleRpc$1(server, "updateQuitAndInstall", async () => {});\n' +
-            '\t\thandleRpc$1(server, "updateGetState", async () => ({ state: "idle" }));\n' +
+            registerLinuxUpdateRpc('updateCheck', 'async () => {}') +
+            registerLinuxUpdateRpc('updateDownload', 'async () => {}') +
+            registerLinuxUpdateRpc('updateArchMismatchDownload', 'async () => {}') +
+            registerLinuxUpdateRpc('updateArchMismatchInstall', 'async () => {}') +
+            registerLinuxUpdateRpc('updateQuitAndInstall', 'async () => {}') +
+            registerLinuxUpdateRpc('updateGetState', 'async () => ({ state: "idle" })') +
             '\t\treturn;\n' +
             '\t}';
         source = source.slice(0, updateRpcIdx)
@@ -1228,14 +1247,25 @@ if (source.includes(marker)) {
         '\t}\n' +
         '\tasync measureTcpConnection(host, port, timeoutMs) {';
     {
-        const runIdx = source.indexOf(networkDiagnosticsRunFrom);
-        const methodIdx = source.indexOf(networkDiagnosticsMethodFrom, runIdx >= 0 ? runIdx : 0);
-        if (runIdx >= 0 && methodIdx >= 0 && !source.includes('async runCheckWithTimeout(name, task, timeoutMs)')) {
-            source = source.slice(0, runIdx) + networkDiagnosticsRunTo + source.slice(runIdx + networkDiagnosticsRunFrom.length);
-            const updatedMethodIdx = source.indexOf(networkDiagnosticsMethodFrom, runIdx);
-            source = source.slice(0, updatedMethodIdx) + networkDiagnosticsMethodTo + source.slice(updatedMethodIdx + networkDiagnosticsMethodFrom.length);
+        // WorkBuddy 5.3+ moved NetworkDiagnosticsService to initialize.js.
+        const initializePath = path.join(tmpDir, 'main', 'initialize.js');
+        let networkPath = indexPath;
+        let networkSource = source;
+        let runIdx = networkSource.indexOf(networkDiagnosticsRunFrom);
+        if (runIdx < 0 && fs.existsSync(initializePath)) {
+            networkPath = initializePath;
+            networkSource = fs.readFileSync(initializePath, 'utf8');
+            runIdx = networkSource.indexOf(networkDiagnosticsRunFrom);
+        }
+        const methodIdx = networkSource.indexOf(networkDiagnosticsMethodFrom, runIdx >= 0 ? runIdx : 0);
+        if (runIdx >= 0 && methodIdx >= 0 && !networkSource.includes('async runCheckWithTimeout(name, task, timeoutMs)')) {
+            networkSource = networkSource.slice(0, runIdx) + networkDiagnosticsRunTo + networkSource.slice(runIdx + networkDiagnosticsRunFrom.length);
+            const updatedMethodIdx = networkSource.indexOf(networkDiagnosticsMethodFrom, runIdx);
+            networkSource = networkSource.slice(0, updatedMethodIdx) + networkDiagnosticsMethodTo + networkSource.slice(updatedMethodIdx + networkDiagnosticsMethodFrom.length);
+            if (networkPath === indexPath) source = networkSource;
+            else fs.writeFileSync(networkPath, networkSource);
             markRequired('networkDiagnosticsTimeouts', true);
-        } else if (source.includes('async runCheckWithTimeout(name, task, timeoutMs)')) {
+        } else if (networkSource.includes('async runCheckWithTimeout(name, task, timeoutMs)')) {
             markRequired('networkDiagnosticsTimeouts', true);
         } else {
             console.error('[apply-linux-patches] ERROR: networkDiagnosticsTimeouts anchor not found; network diagnostics may stay stuck on a hung DNS/ping/probe task');
